@@ -1,6 +1,6 @@
 # =============================================================================
-#  zrated-bedroom.yaml  -  LOCAL file for Montana's Z-Rated 4.3" panel
-#  Copy this into ESPHome as zrated-bedroom.yaml, with custom/logo.bmp next
+#  z-rated-4-local.yaml  -  LOCAL file for Montana's Z-Rated 4.3" panel
+#  Paste this over the panel's YAML in ESPHome (zrated-bedroom.yaml), with custom/logo.bmp next
 #  to it. Everything else comes from github.com/zembrzycki/montana.
 #  secrets.yaml needs: wifi_ssid, wifi_password, ota_pass
 # =============================================================================
@@ -12,8 +12,8 @@ packages:
     url: https://github.com/zembrzycki/montana
     ref: main
     files:
-      - montana-s3-base.yaml
-      # - montana-s3-piezo.yaml       # only with a piezo on GPIO13 (see README)
+      - z-rated-4-base.yaml
+      # - z-rated-4-piezo.yaml       # only with a piezo on GPIO13 (see README)
     refresh: 300s
 
 wifi:
