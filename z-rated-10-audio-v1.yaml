@@ -70,11 +70,17 @@ media_player:
     files:
       - id: chime_sound
         file: ${chime_file}
-    # after a chime (played at Alert Volume) go back to Announcement Volume
+    # after a chime (played at Alert Volume) go back to Announcement Volume.
+    # on_idle fires on EVERY state report while idle, and volume_set itself
+    # reports state, so only set it when it differs (otherwise it loops forever).
     on_idle:
-      - media_player.volume_set:
-          id: panel_player
-          volume: !lambda 'return id(n_announce).state / 100.0f;'
+      - if:
+          condition:
+            lambda: 'return fabsf(id(panel_player).volume - id(n_announce).state / 100.0f) > 0.005f;'
+          then:
+            - media_player.volume_set:
+                id: panel_player
+                volume: !lambda 'return id(n_announce).state / 100.0f;'
 
 rtttl:
   id: rtttl_player
