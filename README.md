@@ -13,13 +13,13 @@ Same layout as the Z-Rated repos ([crowpanel](https://github.com/zembrzycki/crow
 
 | File | Used by | Purpose |
 |---|---|---|
-| `montana-p4-base.yaml` | 10" | UI: Home, Sensors, Plants, HVAC and Settings tabs, entities, scripts, fonts |
-| `montana-p4-hw.yaml` | 10" | Display, touch, backlight, Wi-Fi through the on-board ESP32-C6, battery MCU |
-| `montana-p4-audio-v1.yaml` | 10" | Speaker (board V1.x), notification preamble, HA media player |
-| `montana-s3-base.yaml` | 4.3" | Everything for the Waveshare panel |
-| `montana-s3-piezo.yaml` | 4.3" | Optional: RTTTL preamble through a piezo on GPIO13 |
-| `local-montana-panel.yaml` | 10" | Copy into ESPHome as `montana-panel.yaml` |
-| `local-zrated-bedroom.yaml` | 4.3" | Copy into ESPHome as `zrated-bedroom.yaml` |
+| `z-rated-10-base.yaml` | 10" | UI: Home, Sensors, Plants, HVAC and Settings tabs, entities, scripts, fonts |
+| `z-rated-10-hw.yaml` | 10" | Display, touch, backlight, Wi-Fi through the on-board ESP32-C6, battery MCU |
+| `z-rated-10-audio-v1.yaml` | 10" | Speaker (board V1.x), notification preamble, HA media player |
+| `z-rated-4-base.yaml` | 4.3" | Everything for the Waveshare panel |
+| `z-rated-4-piezo.yaml` | 4.3" | Optional: RTTTL preamble through a piezo on GPIO13 |
+| `z-rated-10-local.yaml` | 10" | Local file: paste over `montana-panel.yaml` in ESPHome |
+| `z-rated-4-local.yaml` | 4.3" | Local file: paste over `zrated-bedroom.yaml` in ESPHome |
 | `sounds/ship-preamble.mp3` | 10" | The notification preamble, built into the firmware |
 
 Panels pull from `main` and re-check every 5 minutes (`refresh: 300s`), so a push here reaches a panel on its next install. Install one panel first.
@@ -27,7 +27,7 @@ Panels pull from `main` and re-check every 5 minutes (`refresh: 300s`), so a pus
 ## Setup
 
 1. `secrets.yaml` in ESPHome: `wifi_ssid`, `wifi_password`, `ota_pass`, and `api_key` for the 10".
-2. Replace each panel's YAML in ESPHome with its local file from this repo. The 4.3" also needs `custom/logo.bmp` next to it.
+2. Paste each panel's local file (`z-rated-10-local.yaml`, `z-rated-4-local.yaml`) over its YAML in ESPHome. The 4.3" also needs `custom/logo.bmp` next to it.
 3. In HA: **Settings → Devices & services → ESPHome → device → Configure → Allow the device to perform Home Assistant actions**. Without it no button works and the 10" can't fetch its forecast.
 
 Entity ids are in each base file's `substitutions:`. Override any of them from the local file rather than editing here, unless the change is for good.
