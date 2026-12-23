@@ -1,0 +1,81 @@
+# =============================================================================
+#  Montana  -  audio package, CrowPanel Advanced board V1.0 - V1.3
+#  NS4168 I2S amps: LRCLK 21, BCLK 22, DOUT 23, enable GPIO30 (active LOW).
+#  The amps are switched on only while the speaker is running, which stops
+#  the idle hiss/squeal and the brown-out some panels show with them always on.
+#  Same file as zembrzycki/crowpanel zrated-p4-audio-v1.yaml, plus the chime.
+# =============================================================================
+substitutions:
+  amp_inverted: "true"
+  amp_poll_interval: "50ms"     # how fast the amps follow the speaker
+  audio_sample_rate: "48000"
+  # Notification preamble, stored in flash. Downloaded once at build time.
+  chime_file: https://raw.githubusercontent.com/zembrzycki/montana/main/sounds/ship-preamble.mp3
+
+i2s_audio:
+  - id: i2s_out
+    i2s_lrclk_pin: GPIO21
+    i2s_bclk_pin: GPIO22
+
+switch:
+  - platform: gpio
+    id: amp_enable
+    internal: true              # driven by the interval below, not by hand
+    pin:
+      number: GPIO30
+      inverted: ${amp_inverted}
+    restore_mode: ALWAYS_OFF
+
+interval:
+  - interval: ${amp_poll_interval}
+    then:
+      - lambda: |-
+          const bool playing = id(spk_hw).is_running();
+          if (playing != id(amp_enable).state) {
+            if (playing) id(amp_enable).turn_on();
+            else id(amp_enable).turn_off();
+          }
+
+speaker:
+  - platform: i2s_audio
+    id: spk_hw
+    i2s_audio_id: i2s_out
+    i2s_dout_pin: GPIO23
+    dac_type: external
+    channel: mono
+    sample_rate: ${audio_sample_rate}
+  # one hardware speaker, two sources: chimes and HA announcements
+  - platform: mixer
+    id: spk_mixer
+    output_speaker: spk_hw
+    num_channels: 1
+    source_speakers:
+      - id: mix_chime
+      - id: mix_media
+  - platform: resampler
+    id: spk_chime
+    output_speaker: mix_chime
+  - platform: resampler
+    id: spk_media
+    output_speaker: mix_media
+
+media_player:
+  - platform: speaker
+    id: panel_player
+    name: "Speaker"
+    announcement_pipeline:
+      speaker: spk_media
+      format: FLAC
+      num_channels: 1
+    files:
+      - id: chime_sound
+        file: ${chime_file}
+    # after a chime (played at Alert Volume) go back to Announcement Volume
+    on_idle:
+      - media_player.volume_set:
+          id: panel_player
+          volume: !lambda 'return id(n_announce).state / 100.0f;'
+
+rtttl:
+  id: rtttl_player
+  speaker: spk_chime

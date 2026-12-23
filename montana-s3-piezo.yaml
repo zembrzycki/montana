@@ -1,0 +1,31 @@
+# =================================================================
+# montana-s3-piezo.yaml  -  OPTIONAL notification preamble for the 4.3"
+#
+# Only for a panel with a passive piezo wired to SD-slot pin 7 (GPIO13)
+# and GND (SD pin 6), the same mod as the Z-Rated 4.3B. Add this file
+# to the local file's package list AFTER montana-s3-base.yaml. Without
+# the piezo, leave it out: the alert pop-up works, just silently.
+# =================================================================
+substitutions:
+  piezo_pin: GPIO13
+  # RTTTL preamble played right before the pop-up appears
+  notification_chime: "preamble:d=8,o=6,b=160:c,e,g,4c7,p,g,4c7"
+
+output:
+  - platform: ledc
+    id: piezo_out
+    pin: ${piezo_pin}
+
+rtttl:
+  id: rtttl_player
+  output: piezo_out
+
+script:
+  - id: !extend alert_chime
+    then:
+      - if:
+          condition:
+            rtttl.is_playing:
+          then:
+            - rtttl.stop:
+      - rtttl.play: ${notification_chime}

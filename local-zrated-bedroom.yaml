@@ -1,0 +1,33 @@
+# =============================================================================
+#  zrated-bedroom.yaml  -  LOCAL file for Montana's Z-Rated 4.3" panel
+#  Copy this into ESPHome as zrated-bedroom.yaml, with custom/logo.bmp next
+#  to it. Everything else comes from github.com/zembrzycki/montana.
+#  secrets.yaml needs: wifi_ssid, wifi_password, ota_pass
+# =============================================================================
+substitutions:
+  device_name: zrated-bedroom
+
+packages:
+  remote_package:
+    url: https://github.com/zembrzycki/montana
+    ref: main
+    files:
+      - montana-s3-base.yaml
+      # - montana-s3-piezo.yaml       # only with a piezo on GPIO13 (see README)
+    refresh: 300s
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  fast_connect: true
+  reboot_timeout: 15min
+
+ota:
+  platform: esphome
+  password: !secret ota_pass
+
+# This panel has no API encryption today. To add it, uncomment and then
+# re-add the device in HA (it will ask for the key):
+# api:
+#   encryption:
+#     key: !secret api_key
