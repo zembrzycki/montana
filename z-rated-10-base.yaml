@@ -69,6 +69,7 @@ substitutions:
   light_out_group: light.outdoor_group
   light_out_1: light.backyard_lights
   light_out_2: light.front_patio_light
+  light_out_3: light.garage_light
 
   # ---- HOME: fans + access ---------------------------------------------------
   fan_1_name: "Attic Fan"
@@ -1239,8 +1240,8 @@ script:
   then:
   - lambda: |-
       id(dim_idx) = 0;
-      if (idx < 1 || idx > 10) return;
-      std::string modes[] = {id(dm_bed_1).state, id(dm_bed_2).state, id(dm_bed_3).state, id(dm_kit_1).state, id(dm_off_1).state, id(dm_liv_1).state, id(dm_bath_1).state, id(dm_bath_2).state, id(dm_out_1).state, id(dm_out_2).state};
+      if (idx < 1 || idx > 11) return;
+      std::string modes[] = {id(dm_bed_1).state, id(dm_bed_2).state, id(dm_bed_3).state, id(dm_kit_1).state, id(dm_off_1).state, id(dm_liv_1).state, id(dm_bath_1).state, id(dm_bath_2).state, id(dm_out_1).state, id(dm_out_2).state, id(dm_out_3).state};
       for (const char *m : {"brightness", "color_temp", "hs", "xy", "rgb", "white"})
         if (modes[idx - 1].find(m) != std::string::npos) { id(dim_idx) = idx; return; }
       ESP_LOGI("dimmer", "light %d is on/off only, no brightness pop-up", idx);
@@ -1268,9 +1269,9 @@ script:
       int i = id(dim_idx) - 1;
       if (i < 0) return;
       if (lv_obj_has_state(id(dm_slider), LV_STATE_PRESSED)) return;   // don't yank the knob from a finger
-      static const char *names[] = {"Bedroom Left", "Bedroom Right", "Bedroom Ceiling", "Kitchen Ceiling", "Office Lamp", "Living Room Ceiling", "Vanity", "Guest Bath", "Backyard", "Front Patio"};
-      bool on[] = {id(ha_li_bed_1).state, id(ha_li_bed_2).state, id(ha_li_bed_3).state, id(ha_li_kit_1).state, id(ha_li_off_1).state, id(ha_li_liv_1).state, id(ha_li_bath_1).state, id(ha_li_bath_2).state, id(ha_li_out_1).state, id(ha_li_out_2).state};
-      float bri[] = {id(db_bed_1).state, id(db_bed_2).state, id(db_bed_3).state, id(db_kit_1).state, id(db_off_1).state, id(db_liv_1).state, id(db_bath_1).state, id(db_bath_2).state, id(db_out_1).state, id(db_out_2).state};
+      static const char *names[] = {"Bedroom Left", "Bedroom Right", "Bedroom Ceiling", "Kitchen Ceiling", "Office Lamp", "Living Room Ceiling", "Vanity", "Guest Bath", "Backyard", "Front Patio", "Garage"};
+      bool on[] = {id(ha_li_bed_1).state, id(ha_li_bed_2).state, id(ha_li_bed_3).state, id(ha_li_kit_1).state, id(ha_li_off_1).state, id(ha_li_liv_1).state, id(ha_li_bath_1).state, id(ha_li_bath_2).state, id(ha_li_out_1).state, id(ha_li_out_2).state, id(ha_li_out_3).state};
+      float bri[] = {id(db_bed_1).state, id(db_bed_2).state, id(db_bed_3).state, id(db_kit_1).state, id(db_off_1).state, id(db_liv_1).state, id(db_bath_1).state, id(db_bath_2).state, id(db_out_1).state, id(db_out_2).state, id(db_out_3).state};
       int pct = 0;
       if (on[i] && !std::isnan(bri[i])) pct = std::max(1, (int) lroundf(bri[i] / 2.55f));
       lv_label_set_text(id(dm_title), names[i]);
@@ -1284,13 +1285,13 @@ script:
   then:
   - if:
       condition:
-        lambda: 'return id(dim_idx) >= 1 && id(dim_idx) <= 10;'
+        lambda: 'return id(dim_idx) >= 1 && id(dim_idx) <= 11;'
       then:
       - homeassistant.action:
           action: light.turn_on
           data:
             entity_id: !lambda |-
-              static const char *e[] = {"${light_bed_1}", "${light_bed_2}", "${light_bed_3}", "${light_kit_1}", "${light_off_1}", "${light_liv_1}", "${light_bath_1}", "${light_bath_2}", "${light_out_1}", "${light_out_2}"};
+              static const char *e[] = {"${light_bed_1}", "${light_bed_2}", "${light_bed_3}", "${light_kit_1}", "${light_off_1}", "${light_liv_1}", "${light_bath_1}", "${light_bath_2}", "${light_out_1}", "${light_out_2}", "${light_out_3}"};
               return std::string(e[id(dim_idx) - 1]);
             brightness_pct: !lambda 'return to_string(pct);'
 
@@ -2383,6 +2384,13 @@ sensor:
     internal: true
     on_value:
       - script.execute: dimmer_refresh
+  - platform: homeassistant
+    id: db_out_3
+    entity_id: ${light_out_3}
+    attribute: brightness
+    internal: true
+    on_value:
+      - script.execute: dimmer_refresh
 
 text_sensor:
   - platform: template
@@ -2711,6 +2719,11 @@ text_sensor:
     entity_id: ${light_out_2}
     attribute: supported_color_modes
     internal: true
+  - platform: homeassistant
+    id: dm_out_3
+    entity_id: ${light_out_3}
+    attribute: supported_color_modes
+    internal: true
 
 binary_sensor:
   - platform: homeassistant
@@ -2884,6 +2897,17 @@ binary_sensor:
             return x;
     - script.execute: dimmer_refresh
   - platform: homeassistant
+    id: ha_li_out_3
+    entity_id: ${light_out_3}
+    internal: true
+    on_state:
+    - lvgl.widget.update:
+        id: li_out_3
+        state:
+          checked: !lambda |-
+            return x;
+    - script.execute: dimmer_refresh
+  - platform: homeassistant
     id: ha_fan1
     entity_id: ${fan_1_entity}
     internal: true
@@ -3002,6 +3026,7 @@ font:
   size: 24
   bpp: 4
   glyphs:
+  - "\U000F12D3"
   - "\U000F0045"
   - "\U000F005D"
   - "\U000F0142"
@@ -4573,7 +4598,7 @@ lvgl:
                 align: LEFT_MID
         - button:
             id: li_out_1
-            x: 222
+            x: 160
             y: 438
             width: 58
             height: 68
@@ -4606,7 +4631,7 @@ lvgl:
                 align: BOTTOM_MID
         - button:
             id: li_out_2
-            x: 284
+            x: 222
             y: 438
             width: 58
             height: 68
@@ -4635,6 +4660,39 @@ lvgl:
             - label:
                 y: -8
                 text: Patio
+                text_font: montserrat_12
+                align: BOTTOM_MID
+        - button:
+            id: li_out_3
+            x: 284
+            y: 438
+            width: 58
+            height: 68
+            styles: st_cell
+            checked:
+              text_color: 0xFFB547
+              bg_color: 0xFF9500
+              bg_opa: 20%
+            pressed:
+              bg_opa: 24%
+            on_short_click:
+            - homeassistant.action:
+                action: light.toggle
+                data:
+                  entity_id: ${light_out_3}
+            on_long_press:
+            - script.execute:
+                id: dimmer_open
+                idx: 11
+            widgets:
+            - label:
+                y: 12
+                text: "\U000F12D3"
+                text_font: mdi_24
+                align: TOP_MID
+            - label:
+                y: -8
+                text: Garage
                 text_font: montserrat_12
                 align: BOTTOM_MID
     - obj:

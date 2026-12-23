@@ -51,7 +51,7 @@ Entity ids are in each base file's `substitutions:`. Override any of them from t
 | Thermostat | `climate.nest` | `climate.nest` |
 | Office lamp | `light.outlet_office_lamp` | same |
 | Kitchen | `light.kitchen_light` only (microwave light removed) | `light.kitchen_light` |
-| Outdoor | `light.outdoor_group`: `light.backyard_lights`, `light.front_patio_light` | tap `light.backyard_lights`, room `light.outdoor_group` |
+| Outdoor | `light.outdoor_group`: `light.backyard_lights`, `light.front_patio_light`, `light.garage_light` | tap `light.backyard_lights`, room `light.outdoor_group` |
 | Fans (on/off) | `fan.attic`, `fan.attic_fan2`, `fan.living_room_fan`, plus HVAC fan | same three fans |
 | Access | `lock.front_door_lock`, `cover.garage_door_controller_garage_door`, `cover.attic_vent` | lock and garage door |
 | Hallway temperature | `sensor.hallway_hallway_temperature` (replaces kitchen in Sensors and HVAC) | — |
