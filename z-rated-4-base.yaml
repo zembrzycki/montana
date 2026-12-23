@@ -1,5 +1,5 @@
 # =================================================================
-# montana-s3-base.yaml  -  Montana's Z-Rated 4.3" panel
+# z-rated-4-base.yaml  -  Montana's Z-Rated 4.3" panel
 # Waveshare ESP32-S3-Touch-LCD-4.3 (800x480 RGB, GT911, CH422G)
 #
 # Shared configuration, pulled in by the panel's local file through
@@ -18,7 +18,7 @@
 # Alert:   action esphome.<device>_notification_show, or set the
 #          Notification Label / Message texts and press Show
 #          Notification. No speaker on this board, so it is silent
-#          unless montana-s3-piezo.yaml is added (see README).
+#          unless z-rated-4-piezo.yaml is added (see README).
 # =================================================================
 substitutions:
   device_name: zrated-bedroom       # the local file normally sets this
@@ -2493,7 +2493,7 @@ script:
                     return std::string(e[id(dim_idx) - 1]);
                   brightness_pct: !lambda 'return to_string(pct);'
   # Notification sound. Silent here (the 4.3" has no speaker); the optional
-  # montana-s3-piezo.yaml package adds an RTTTL preamble to this script.
+  # z-rated-4-piezo.yaml package adds an RTTTL preamble to this script.
   - id: alert_chime
     mode: restart
     then:
