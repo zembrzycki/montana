@@ -2,8 +2,8 @@
 #  Montana  -  shared UI package for the CrowPanel Advanced 10.1" (1024x600)
 #  Tabs across the top:  HOME | SENSORS | PLANTS | HVAC   + settings gear
 #
-#  Pulled in by the panel's local file together with montana-p4-hw.yaml and
-#  montana-p4-audio-v1.yaml. Every value you might change is in SUBSTITUTIONS;
+#  Pulled in by the panel's local file together with z-rated-10-hw.yaml and
+#  z-rated-10-audio-v1.yaml. Every value you might change is in SUBSTITUTIONS;
 #  override any of them from the local file.
 #
 #  Home Assistant side: Settings > Devices > ESPHome > this device > Configure >
