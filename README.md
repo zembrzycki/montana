@@ -42,6 +42,8 @@ Entity ids are in each base file's `substitutions:`. Override any of them from t
 
 **Notifications.** Call the `esphome.montana_panel_notification_show` action (`title`, `message`), or set the `Notification Label` / `Message` texts and press `Show Notification`. The 10" plays the ship preamble at `Alert Volume`; `Test Notification Chime` plays it on its own. The 4.3" has no speaker, so its pop-up is silent unless the piezo package is added.
 
+**10" Sensors and HVAC tabs** match Montana's HA dashboard. Sensors: one row per room (temperature, humidity underneath), plus soil moisture with each sensor's battery. HVAC: an Air Temperatures card (hallway, plenum, attic, the drop across the coil against `coil_drop_low`/`coil_drop_high`, and a 24 h graph) and a Runtime card (running state, today, Blower button, today by half hour, last 7 days). The panel keeps the 7-day history itself, so the bars fill in over the first week.
+
 **10" Settings tab** (same as the Z-Rated 7"). Brightness, dimmed level, dim and sleep timeouts, alert and announcement volume, test chime, test announcement, device info, sleep now, and hold to restart. Every setting is also a number in HA.
 
 ## Entity map (from the HA dashboard, Dec 2026)

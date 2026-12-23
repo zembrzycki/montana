@@ -94,38 +94,42 @@ substitutions:
   t2_entity: sensor.garage_door_controller_garage_temperature
   t3_name: "Hallway"
   t3_entity: sensor.hallway_hallway_temperature
-  t4_name: "HVAC Plenum"
+  t4_name: "Plenum"
   t4_entity: sensor.hvac_plenum
-  t5_name: "Back Sunroom"
+  t5_name: "Sunroom"
   t5_entity: sensor.back_sunroom_temperature
-  t6_name: "Main Bath"
+  t6_name: "Bath"
   t6_entity: sensor.main_bath_temperature
   t7_name: "Office"
   t7_entity: sensor.office_temperature
-  t8_name: "Primary Bedroom"
+  t8_name: "Bedroom"
   t8_entity: sensor.primary_bedroom_temperature
   h1_name: "Attic"
   h1_entity: sensor.attic_temperature_humidity
   h2_name: "Garage"
   h2_entity: sensor.garage_door_controller_garage_humidity
-  h3_name: "Main Bath"
+  h3_name: "Bath"
   h3_entity: sensor.main_bath_humidity
-  h4_name: "Back Sunroom"
+  h4_name: "Sunroom"
   h4_entity: sensor.back_sunroom_humidity
   h5_name: "Office"
   h5_entity: sensor.office_humidity
-  h6_name: "Primary Bedroom"
+  h6_name: "Bedroom"
   h6_entity: sensor.primary_bedroom_humidity
-  s1_name: "Flower Bed"
+  s1_name: "Center Bed"
   s1_entity: sensor.add_sign_flower_bed_soil_moisture
-  s2_name: "Side Drive"
+  s2_name: "Left Side"
   s2_entity: sensor.side_drive_soil_moisture
-  s3_name: "Palm Tree"
+  s3_name: "Right Side Palm"
   s3_entity: sensor.palm_tree_soil_moisture
 
   # ---- HVAC --------------------------------------------------------------------
-  plenum_min: "0"              # gauge range for sensor.hvac_plenum (t4)
-  plenum_max: "100"
+  coil_drop_low: "14"          # healthy drop across the coil, hallway minus plenum (deg F)
+  coil_drop_high: "22"
+  coil_drop_scale: "30"        # right end of the drop bar
+  s1_battery: sensor.add_sign_flower_bed_battery   # soil sensor batteries (Sensors tab)
+  s2_battery: sensor.side_drive_battery
+  s3_battery: sensor.palm_tree_battery
   hvac_runtime_sensor: sensor.hvac_daily_runtime        # hours today
   hvac_running_binary: binary_sensor.hvac_daily_runtime # on = HVAC running
 
@@ -274,6 +278,23 @@ globals:
   - id: run_day
     type: int
     initial_value: "-1"
+  - id: rw                     # HVAC runtime (h) of the last 6 full days, oldest first
+    type: std::array<float, 6>
+    restore_value: true
+    initial_value: "{NAN, NAN, NAN, NAN, NAN, NAN}"
+  - id: rw_day                 # day_of_year that rw was last rolled for
+    type: int
+    restore_value: true
+    initial_value: "-1"
+  - id: rw_today               # today's runtime (h), from HA
+    type: float
+    initial_value: "NAN"
+  - id: rt_since               # millis() when the HVAC last switched on/off (0 = unknown)
+    type: uint32_t
+    initial_value: "0"
+  - id: rt_seen
+    type: bool
+    initial_value: "false"
   - id: fc_ok                  # true once a forecast has arrived
     type: bool
     initial_value: "false"
@@ -685,14 +706,7 @@ script:
           return std::string(b);
 - id: refresh_hvac_summary
   then:
-  - lambda: |-
-      std::string a = id(ha_th_action).state;
-      std::string m = id(ha_th_mode).state;
-      char b[64];
-      float cur = id(ha_th_cur).state, set = id(therm_target);
-      if (m == "off" || m.empty()) snprintf(b, sizeof(b), "Off, inside %.0f\xC2\xB0", cur);
-      else snprintf(b, sizeof(b), "%s to %.0f\xC2\xB0, inside %.0f\xC2\xB0", m == "heat" ? "Heat" : m == "cool" ? "Cool" : m.c_str(), set, cur);
-      lv_label_set_text(id(hv_th_sub), b);
+  - script.execute: hvac_render
 - id: ring_refresh
   mode: single
   then:
@@ -1024,89 +1038,46 @@ script:
 - id: hist_render
   then:
   - lambda: |-
-      struct Tile { lv_obj_t *line; int series; int w; int h; lv_obj_t *lo_lbl; lv_obj_t *hi_lbl; };
-      static Tile tiles[] = {
-        {id(sp_t1)->obj, 0, 128, 40, nullptr, nullptr},
-        {id(sp_t2)->obj, 1, 128, 40, nullptr, nullptr},
-        {id(sp_t3)->obj, 2, 128, 40, nullptr, nullptr},
-        {id(sp_t4)->obj, 3, 128, 40, nullptr, nullptr},
-        {id(sp_t5)->obj, 4, 128, 40, nullptr, nullptr},
-        {id(sp_t6)->obj, 5, 128, 40, nullptr, nullptr},
-        {id(sp_t7)->obj, 6, 128, 40, nullptr, nullptr},
-        {id(sp_t8)->obj, 7, 128, 40, nullptr, nullptr},
-        {id(sp_hv_kit)->obj, 2, 290, 76, id(lbl_hv_t3_min), id(lbl_hv_t3_max)},
-        {id(sp_hv_att)->obj, 0, 290, 76, id(lbl_hv_t1_min), id(lbl_hv_t1_max)},
-        {id(sp_hv_ple)->obj, 3, 290, 76, id(lbl_hv_t4_min), id(lbl_hv_t4_max)},
-      };
-      static const int NT = sizeof(tiles) / sizeof(tiles[0]);
-      static lv_point_precise_t pts[NT + 4][48];
+      // HVAC tab graph: ${t3_name}, ${t4_name}, ${t1_name} on one scale, last 24 h
+      static lv_point_precise_t pts[3][48];
+      lv_obj_t *ln[3] = {id(hv_ln_ret)->obj, id(hv_ln_ple)->obj, id(hv_ln_att)->obj};
+      const int ser[3] = {2, 3, 0};
+      const int W = 420, H = 184;     // right 36 px holds the scale labels
       auto &h = id(hist);
       int n = id(hist_n);
       if (n < 1) return;
-      auto draw = [&](lv_obj_t *line, lv_point_precise_t *p, int s, int w, int hh, float lo, float hi) {
-        const float *row = &h[s * 48];
-        int first = 48 - n;
-        float span = hi - lo;
-        int cnt = 0;
-        for (int i = first; i < 48; i++) {
-          float v = row[i];
-          if (std::isnan(v)) continue;
-          p[cnt].x = (w - 1) - (int) roundf((48 - 1 - i) * (w - 1) / (float) (48 - 1));
-          p[cnt].y = (hh - 2) - (int) roundf((v - lo) / span * (hh - 3)) + 1;
-          cnt++;
-        }
-        if (cnt == 1) { p[1] = p[0]; p[1].x = w - 1; p[0].x = w - 4; cnt = 2; }
-        if (cnt == 0) { p[0].x = 0; p[0].y = hh - 1; p[1].x = 0; p[1].y = hh - 1; cnt = 2; }
-        lv_line_set_points(line, p, cnt);
-      };
-      auto range = [&](int s, float &lo, float &hi) {
-        const float *row = &h[s * 48];
-        lo = NAN; hi = NAN;
+      float lo = NAN, hi = NAN;
+      for (int k = 0; k < 3; k++)
         for (int i = 48 - n; i < 48; i++) {
-          float v = row[i];
+          float v = h[ser[k] * 48 + i];
           if (std::isnan(v)) continue;
           if (std::isnan(lo) || v < lo) lo = v;
           if (std::isnan(hi) || v > hi) hi = v;
         }
-      };
-      char b[32];
-      for (int t = 0; t < NT; t++) {
-        float lo, hi;
-        range(tiles[t].series, lo, hi);
-        if (std::isnan(lo)) continue;
-        if (tiles[t].lo_lbl != nullptr) {
-          snprintf(b, sizeof(b), "min %.0f\xC2\xB0", lo); lv_label_set_text(tiles[t].lo_lbl, b);
-          snprintf(b, sizeof(b), "max %.0f\xC2\xB0", hi); lv_label_set_text(tiles[t].hi_lbl, b);
+      if (std::isnan(lo)) return;
+      if (hi - lo < 4.0f) { float m = (hi + lo) / 2.0f; lo = m - 2.0f; hi = m + 2.0f; }
+      lo = floorf(lo / 5.0f) * 5.0f; hi = ceilf(hi / 5.0f) * 5.0f;
+      for (int k = 0; k < 3; k++) {
+        int cnt = 0;
+        for (int i = 48 - n; i < 48; i++) {
+          float v = h[ser[k] * 48 + i];
+          if (std::isnan(v)) continue;
+          pts[k][cnt].x = (W - 1) - (int) roundf((48 - 1 - i) * (W - 1) / 47.0f);
+          pts[k][cnt].y = (H - 2) - (int) roundf((v - lo) / (hi - lo) * (H - 3)) + 1;
+          cnt++;
         }
-        float pad = (hi - lo) < 2.0f ? (2.0f - (hi - lo)) / 2.0f : 0.0f;
-        draw(tiles[t].line, pts[t], tiles[t].series, tiles[t].w, tiles[t].h, lo - pad, hi + pad);
+        if (cnt == 1) { pts[k][1] = pts[k][0]; pts[k][0].x = W - 4; cnt = 2; }
+        if (cnt == 0) { pts[k][0].x = 0; pts[k][0].y = H - 1; pts[k][1].x = 0; pts[k][1].y = H - 1; cnt = 2; }
+        lv_line_set_points(ln[k], pts[k], cnt);
       }
-      {
-        float lo, hi; range(3, lo, hi);
-        if (!std::isnan(lo)) {
-          snprintf(b, sizeof(b), "%.0f\xC2\xB0 to %.0f\xC2\xB0", lo, hi);
-          lv_label_set_text(id(lbl_plen_range), b);
-        }
-      }
-      // shared-scale chart on the Sensors page: ${t1_name}, ${t2_name}, ${t5_name}, ${t3_name}
-      lv_obj_t *cl[4] = {id(ch_a)->obj, id(ch_b)->obj, id(ch_c)->obj, id(ch_d)->obj};
-      int cs[4] = {0, 1, 4, 2};
-      float glo = NAN, ghi = NAN;
-      for (int i = 0; i < 4; i++) {
-        float lo, hi; range(cs[i], lo, hi);
-        if (std::isnan(lo)) continue;
-        if (std::isnan(glo) || lo < glo) glo = lo;
-        if (std::isnan(ghi) || hi > ghi) ghi = hi;
-      }
-      if (std::isnan(glo)) return;
-      if (ghi - glo < 4.0f) { float m = (ghi + glo) / 2.0f; glo = m - 2.0f; ghi = m + 2.0f; }
-      for (int i = 0; i < 4; i++) draw(cl[i], pts[NT + i], cs[i], 306, 180, glo, ghi);
-      snprintf(b, sizeof(b), "low %.0f\xC2\xB0", glo); lv_label_set_text(id(ch_lo), b);
-      snprintf(b, sizeof(b), "high %.0f\xC2\xB0", ghi); lv_label_set_text(id(ch_hi), b);
+      char b[16];
+      snprintf(b, sizeof(b), "%.0f\xC2\xB0", hi); lv_label_set_text(id(hv_g_hi), b);
+      snprintf(b, sizeof(b), "%.0f\xC2\xB0", (hi + lo) / 2.0f); lv_label_set_text(id(hv_g_mid), b);
+      snprintf(b, sizeof(b), "%.0f\xC2\xB0", lo); lv_label_set_text(id(hv_g_lo), b);
 - id: runtime_tick
   then:
   - lambda: |-
-      // 48 half-hour buckets for today; a bucket lights up if the HVAC ran at all inside it
+      // today's 48 half-hour buckets, plus the 7-day bars (6 stored days + today)
       auto t = id(ha_time).now();
       if (!t.is_valid()) return;
       auto &bk = id(run_buckets);
@@ -1114,19 +1085,138 @@ script:
         for (auto &v : bk) v = 0;
         id(run_day) = t.day_of_year;
       }
+      if (id(rw_day) < 0) id(rw_day) = t.day_of_year;
+      if (id(rw_day) != t.day_of_year) {
+        int gap = (t.day_of_year - id(rw_day) + 366) % 366;
+        for (int g = 0; g < gap && g < 6; g++) {
+          for (int i = 0; i < 5; i++) id(rw)[i] = id(rw)[i + 1];
+          id(rw)[5] = (g == 0) ? id(rw_today) : NAN;    // first step stores the day that just ended
+        }
+        id(rw_day) = t.day_of_year;
+        id(rw_today) = 0;
+      }
       int now_b = (t.hour * 60 + t.minute) / 30;
       if (id(ha_hvac_run).has_state() && id(ha_hvac_run).state) bk[now_b] = 1;
-      lv_obj_t *seg[48] = {id(hv_seg_0), id(hv_seg_1), id(hv_seg_2), id(hv_seg_3), id(hv_seg_4), id(hv_seg_5), id(hv_seg_6), id(hv_seg_7), id(hv_seg_8), id(hv_seg_9), id(hv_seg_10), id(hv_seg_11), id(hv_seg_12), id(hv_seg_13), id(hv_seg_14), id(hv_seg_15), id(hv_seg_16), id(hv_seg_17), id(hv_seg_18), id(hv_seg_19), id(hv_seg_20), id(hv_seg_21), id(hv_seg_22), id(hv_seg_23), id(hv_seg_24), id(hv_seg_25), id(hv_seg_26), id(hv_seg_27), id(hv_seg_28), id(hv_seg_29), id(hv_seg_30), id(hv_seg_31), id(hv_seg_32), id(hv_seg_33), id(hv_seg_34), id(hv_seg_35), id(hv_seg_36), id(hv_seg_37), id(hv_seg_38), id(hv_seg_39), id(hv_seg_40), id(hv_seg_41), id(hv_seg_42), id(hv_seg_43), id(hv_seg_44), id(hv_seg_45), id(hv_seg_46), id(hv_seg_47)};
+      lv_obj_t *seg[48] = {id(rt_seg_0), id(rt_seg_1), id(rt_seg_2), id(rt_seg_3), id(rt_seg_4), id(rt_seg_5), id(rt_seg_6), id(rt_seg_7), id(rt_seg_8), id(rt_seg_9), id(rt_seg_10), id(rt_seg_11), id(rt_seg_12), id(rt_seg_13), id(rt_seg_14), id(rt_seg_15), id(rt_seg_16), id(rt_seg_17), id(rt_seg_18), id(rt_seg_19), id(rt_seg_20), id(rt_seg_21), id(rt_seg_22), id(rt_seg_23), id(rt_seg_24), id(rt_seg_25), id(rt_seg_26), id(rt_seg_27), id(rt_seg_28), id(rt_seg_29), id(rt_seg_30), id(rt_seg_31), id(rt_seg_32), id(rt_seg_33), id(rt_seg_34), id(rt_seg_35), id(rt_seg_36), id(rt_seg_37), id(rt_seg_38), id(rt_seg_39), id(rt_seg_40), id(rt_seg_41), id(rt_seg_42), id(rt_seg_43), id(rt_seg_44), id(rt_seg_45), id(rt_seg_46), id(rt_seg_47)};
       for (int i = 0; i < 48; i++) {
         if (bk[i]) {
-          lv_obj_set_style_bg_color(seg[i], lv_color_hex(0x4AA3FF), 0);
+          lv_obj_set_style_bg_color(seg[i], lv_color_hex(0x9CCFFF), 0);
           lv_obj_set_style_bg_opa(seg[i], LV_OPA_COVER, 0);
         } else {
           lv_obj_set_style_bg_color(seg[i], lv_color_hex(0xFFFFFF), 0);
           lv_obj_set_style_bg_opa(seg[i], i <= now_b ? LV_OPA_20 : LV_OPA_10, 0);
         }
       }
-
+      // 7-day bars
+      lv_obj_t *bar[7] = {id(rt_wb_0), id(rt_wb_1), id(rt_wb_2), id(rt_wb_3), id(rt_wb_4), id(rt_wb_5), id(rt_wb_6)};
+      lv_obj_t *val[7] = {id(rt_wv_0), id(rt_wv_1), id(rt_wv_2), id(rt_wv_3), id(rt_wv_4), id(rt_wv_5), id(rt_wv_6)};
+      lv_obj_t *day[7] = {id(rt_wd_0), id(rt_wd_1), id(rt_wd_2), id(rt_wd_3), id(rt_wd_4), id(rt_wd_5), id(rt_wd_6)};
+      float v[7];
+      for (int i = 0; i < 6; i++) v[i] = id(rw)[i];
+      v[6] = id(rw_today);
+      float mx = 1.0f;
+      for (float x : v) if (!std::isnan(x) && x > mx) mx = x;
+      static const char *dn[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+      char b[16];
+      for (int i = 0; i < 7; i++) {
+        int hgt = std::isnan(v[i]) ? 0 : (int) roundf(v[i] / mx * 110.0f);
+        if (!std::isnan(v[i]) && hgt < 3) hgt = 3;
+        lv_obj_set_height(bar[i], hgt);
+        lv_obj_set_y(bar[i], 452 - hgt);
+        lv_obj_set_y(val[i], 432 - hgt);
+        if (std::isnan(v[i])) snprintf(b, sizeof(b), "-"); else snprintf(b, sizeof(b), "%.1f", v[i]);
+        lv_label_set_text(val[i], b);
+        lv_label_set_text(day[i], i == 6 ? "Today" : dn[((t.day_of_week - 1) - (6 - i) + 14) % 7]);
+      }
+- id: sens_render
+  mode: restart
+  then:
+  - delay: 100ms                 # coalesce bursts of updates
+  - lambda: |-
+      char b[40];
+      auto temp = [&](lv_obj_t *l, float v) {
+        if (std::isnan(v)) snprintf(b, sizeof(b), "--");
+        else if (fabsf(v - roundf(v)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", v);
+        else snprintf(b, sizeof(b), "%.1f\xC2\xB0", v);
+        lv_label_set_text(l, b);
+      };
+      auto pct = [&](lv_obj_t *l, const char *pre, float v) {
+        if (std::isnan(v)) snprintf(b, sizeof(b), "%s--", pre);
+        else snprintf(b, sizeof(b), "%s%.0f%%", pre, v);
+        lv_label_set_text(l, b);
+      };
+      temp(id(sv_t3), id(ha_t3).state);
+      temp(id(sv_t8), id(ha_t8).state);  pct(id(ss_t8), "Humidity ", id(ha_h6).state);
+      temp(id(sv_t7), id(ha_t7).state);  pct(id(ss_t7), "Humidity ", id(ha_h5).state);
+      temp(id(sv_t6), id(ha_t6).state);  pct(id(ss_t6), "Humidity ", id(ha_h3).state);
+      temp(id(sv_t5), id(ha_t5).state);  pct(id(ss_t5), "Humidity ", id(ha_h4).state);
+      temp(id(sv_t1), id(ha_t1).state);  pct(id(ss_t1), "Humidity ", id(ha_h1).state);
+      temp(id(sv_t2), id(ha_t2).state);  pct(id(ss_t2), "Humidity ", id(ha_h2).state);
+      pct(id(sv_s1), "", id(ha_s1).state);  pct(id(ss_s1), "Sensor battery ", id(ha_s1_bat).state);
+      pct(id(sv_s2), "", id(ha_s2).state);  pct(id(ss_s2), "Sensor battery ", id(ha_s2_bat).state);
+      pct(id(sv_s3), "", id(ha_s3).state);  pct(id(ss_s3), "Sensor battery ", id(ha_s3_bat).state);
+- id: hvac_render
+  mode: restart
+  then:
+  - delay: 100ms
+  - lambda: |-
+      char b[48];
+      // status line
+      std::string a = id(ha_th_action).state, m = id(ha_th_mode).state;
+      std::string lab = a.empty() ? m : a;
+      uint32_t c = 0x9FB3C8;
+      if (lab == "cooling") c = 0x9CCFFF; else if (lab == "heating") c = 0xFF9500;
+      if (lab == "fan") lab = "Fan only";
+      if (!lab.empty() && lab[0] >= 'a' && lab[0] <= 'z') lab[0] -= 32;
+      lv_label_set_text(id(hv_st_txt), lab.empty() ? "--" : lab.c_str());
+      lv_obj_set_style_text_color(id(hv_st_icon), lv_color_hex(c), 0);
+      float sp = id(therm_target);
+      if (m == "off" || std::isnan(sp)) b[0] = 0; else snprintf(b, sizeof(b), "Set to %.0f\xC2\xB0", sp);
+      lv_label_set_text(id(hv_st_set), b);
+      // three readings
+      auto temp = [&](lv_obj_t *l, float v) {
+        if (std::isnan(v)) snprintf(b, sizeof(b), "--"); else snprintf(b, sizeof(b), "%.1f\xC2\xB0", v);
+        lv_label_set_text(l, b);
+      };
+      float r = id(ha_t3).state, p = id(ha_t4).state;
+      temp(id(hv_c_ret), r); temp(id(hv_c_ple), p); temp(id(hv_c_att), id(ha_t1).state);
+      // drop across the coil
+      const float lo = ${coil_drop_low}, hi = ${coil_drop_high}, mx = ${coil_drop_scale}, W = 456;
+      auto px = [&](float x) { return (int) roundf(std::max(0.0f, std::min(1.0f, x / mx)) * W); };
+      lv_obj_set_x(id(hv_tick_lo), 16 + px(lo) - 1);
+      lv_obj_set_x(id(hv_tick_hi), 16 + px(hi) - 1);
+      bool run = id(ha_hvac_run).has_state() && id(ha_hvac_run).state;
+      if (std::isnan(r) || std::isnan(p)) {
+        lv_label_set_text(id(hv_drop_val), "--");
+        lv_label_set_text(id(hv_drop_st), "");
+        lv_obj_set_width(id(hv_drop_fill), 0);
+      } else {
+        float d = r - p;
+        snprintf(b, sizeof(b), "%.1f\xC2\xB0", d);
+        lv_label_set_text(id(hv_drop_val), b);
+        bool ok = d >= lo && d <= hi;
+        lv_label_set_text(id(hv_drop_st), !run ? "Not running" : ok ? "Normal" : (d < lo ? "Low" : "High"));
+        lv_obj_set_style_text_color(id(hv_drop_st), lv_color_hex(!run ? 0x9FB3C8 : ok ? 0x5BD68A : 0xFFB547), 0);
+        lv_obj_set_width(id(hv_drop_fill), std::max(px(d), 1));
+        lv_obj_set_style_bg_color(id(hv_drop_fill), lv_color_hex(run ? 0x9CCFFF : 0x6E8094), 0);
+      }
+      // runtime card
+      lv_label_set_text(id(rt_state), run ? "Running" : "Off");
+      lv_obj_set_style_bg_color(id(rt_dot), lv_color_hex(run ? 0x9CCFFF : 0x6E8094), 0);
+      if (id(rt_since) == 0) b[0] = 0;
+      else {
+        uint32_t mins = (millis() - id(rt_since)) / 60000UL;
+        if (mins < 60) snprintf(b, sizeof(b), "for %u min", (unsigned) mins);
+        else snprintf(b, sizeof(b), "for %u h %u min", (unsigned) (mins / 60), (unsigned) (mins % 60));
+      }
+      lv_label_set_text(id(rt_for), b);
+      float rt = id(ha_runtime).state;
+      if (std::isnan(rt)) snprintf(b, sizeof(b), "--");
+      else { int mm = (int) roundf(rt * 60.0f); snprintf(b, sizeof(b), "%d h %02d m", mm / 60, mm % 60); }
+      lv_label_set_text(id(rt_today), b);
+      std::string fs = id(ha_hfan).state;
+      if (!fs.empty() && fs[0] >= 'a' && fs[0] <= 'z') fs[0] -= 32;
+      lv_label_set_text(id(rt_blower), fs.empty() ? "--" : fs.c_str());
 # ----------------------------------------------------------------------------
 # Sensors: on-device, then mirrored from Home Assistant
 # ----------------------------------------------------------------------------
@@ -1548,279 +1638,137 @@ sensor:
     entity_id: ${t1_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t1
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
-    - lvgl.label.update:
-        id: lbl_hv_t1
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
-    - lvgl.label.update:
-        id: hv_att2
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_t2
     entity_id: ${t2_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t2
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_t3
     entity_id: ${t3_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t3
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
-    - lvgl.label.update:
-        id: lbl_hv_t3
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
-    - lvgl.label.update:
-        id: hv_kit2
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_t4
     entity_id: ${t4_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t4
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
-    - lvgl.label.update:
-        id: lbl_hv_t4
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
-    - lvgl.indicator.update:
-        id: plenum_needle
-        value: !lambda |-
-          return x;
-    - lvgl.label.update:
-        id: lbl_plenum
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
-    - lvgl.label.update:
-        id: hv_ple2
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_t5
     entity_id: ${t5_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t5
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_t6
     entity_id: ${t6_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t6
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_t7
     entity_id: ${t7_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t7
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_t8
     entity_id: ${t8_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_t8
-        text: !lambda |-
-          char b[16];
-          if (fabsf(x - roundf(x)) < 0.05f) snprintf(b, sizeof(b), "%.0f\xC2\xB0", x);
-          else snprintf(b, sizeof(b), "%.1f\xC2\xB0", x);
-          return std::string(b);
+    - script.execute: sens_render
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_h1
     entity_id: ${h1_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_h1
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_h1
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_h2
     entity_id: ${h2_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_h2
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_h2
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_h3
     entity_id: ${h3_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_h3
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_h3
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_h4
     entity_id: ${h4_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_h4
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_h4
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_h5
     entity_id: ${h5_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_h5
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_h5
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_h6
     entity_id: ${h6_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_h6
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_h6
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_s1
     entity_id: ${s1_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_s1
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_s1
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_s2
     entity_id: ${s2_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_s2
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_s2
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_s3
     entity_id: ${s3_entity}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_s3
-        text: !lambda |-
-          char b[16]; snprintf(b, sizeof(b), "%.0f%%", x); return std::string(b);
-    - lvgl.bar.update:
-        id: bar_s3
-        value: !lambda |-
-          return std::isnan(x) ? 0 : (int) x;
+    - script.execute: sens_render
+  - platform: homeassistant
+    id: ha_s1_bat
+    entity_id: ${s1_battery}
+    internal: true
+    on_value:
+    - script.execute: sens_render
+  - platform: homeassistant
+    id: ha_s2_bat
+    entity_id: ${s2_battery}
+    internal: true
+    on_value:
+    - script.execute: sens_render
+  - platform: homeassistant
+    id: ha_s3_bat
+    entity_id: ${s3_battery}
+    internal: true
+    on_value:
+    - script.execute: sens_render
   - platform: homeassistant
     id: ha_runtime
     entity_id: ${hvac_runtime_sensor}
     internal: true
     on_value:
-    - lvgl.label.update:
-        id: lbl_runtime
-        text: !lambda |-
-          if (std::isnan(x)) return std::string("--");
-          int m = (int) roundf(x * 60.0f);
-          char b[24]; snprintf(b, sizeof(b), "%d h %02d m", m / 60, m % 60);
-          return std::string(b);
+    - lambda: 'id(rw_today) = x;'
+    - script.execute: hvac_render
+    - script.execute: runtime_tick
   - platform: homeassistant
     id: ha_p01_m
     entity_id: sensor.${p01_sensor_slug}${plant_moisture_suffix}
@@ -2467,6 +2415,7 @@ text_sensor:
           checked: !lambda |-
             return x == "cool";
     - script.execute: refresh_setpoint
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_th_action
     entity_id: ${climate_entity}
@@ -2491,20 +2440,12 @@ text_sensor:
         id: lbl_hfan_speed
         text: !lambda |-
           return x;
-    - lvgl.label.update:
-        id: hv_fan_speed
-        text: !lambda |-
-          return x;
     - lvgl.widget.update:
         id: hfan_dot
         state:
           checked: !lambda |-
             return x != "off" && x != "Off" && x != "0";
-    - lvgl.widget.update:
-        id: hv_fan_dot
-        state:
-          checked: !lambda |-
-            return x != "off" && x != "Off" && x != "0";
+    - script.execute: hvac_render
   - platform: homeassistant
     id: ha_lock
     entity_id: ${lock_entity}
@@ -2543,14 +2484,8 @@ text_sensor:
         if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] -= 32;
 
         lv_label_set_text(id(h_att_sub), s.c_str());
-        lv_label_set_text(id(att_state), s.c_str());
     - lvgl.widget.update:
         id: h_att_dot
-        state:
-          checked: !lambda |-
-            return x != "closed";
-    - lvgl.widget.update:
-        id: att_dot
         state:
           checked: !lambda |-
             return x != "closed";
@@ -2970,11 +2905,11 @@ binary_sensor:
     internal: true
     on_state:
     - lambda: |-
-        uint32_t c = x ? 0x9CCFFF : 0x9FB3C8;
-        lv_label_set_text(id(lbl_hvac_run), x ? "Running" : "Idle");
-        lv_obj_set_style_text_color(id(lbl_hvac_run), lv_color_hex(c), 0);
-        lv_obj_set_style_bg_color(id(lbl_hvac_run), lv_color_hex(c), 0);
+        // the first report after boot only tells the state, not when it started
+        if (id(rt_seen)) id(rt_since) = millis();
+        id(rt_seen) = true;
     - script.execute: runtime_tick
+    - script.execute: hvac_render
 
 # ----------------------------------------------------------------------------
 # Fonts: MDI subsets hold exactly the icons used in the UI
@@ -3012,6 +2947,9 @@ font:
   - "\U000F0379"
   - "\U000F057E"
   - "\U000F02FD"
+  - "\U000F0F54"
+  - "\U000F0E66"
+  - "\U000F0510"
 - file: https://raw.githubusercontent.com/Templarian/MaterialDesign-Webfont/master/fonts/materialdesignicons-webfont.ttf
   id: mdi_20
   size: 20
@@ -3073,6 +3011,11 @@ font:
   - "\U000F1818"
   - "\U000F0156"
   - "\U000F00DF"
+  - "\U000F0F54"
+  - "\U000F1239"
+  - "\U000F09A0"
+  - "\U000F05A8"
+  - "\U000F001B"
 - file: https://raw.githubusercontent.com/Templarian/MaterialDesign-Webfont/master/fonts/materialdesignicons-webfont.ttf
   id: mdi_36
   size: 36
@@ -5229,568 +5172,274 @@ lvgl:
         id: tab_settings
         state:
           checked: 'false'
-    - script.execute: hist_render
+    - script.execute: sens_render
     widgets:
     - obj:
         x: 16
         y: 64
-        width: 640
-        height: 524
+        width: 320
+        height: 368
         styles: st_card
         scrollable: false
         widgets:
         - label:
             x: 14
             y: 12
-            text: "\U000F050F"
+            text: "\U000F0F54"
             text_font: mdi_18
             text_color: 0x9FB3C8
         - label:
             x: 40
             y: 14
-            text: TEMPERATURES
+            text: INSIDE
             text_font: montserrat_12
             text_color: 0x9FB3C8
             text_letter_space: 2
-        - obj:
-            x: 12
-            y: 38
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t1_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t1
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t1
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0xFFB547
-                line_rounded: true
-        - obj:
-            x: 168
-            y: 38
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t2_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t2
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t2
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-        - obj:
-            x: 324
-            y: 38
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t3_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t3
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t3
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-        - obj:
-            x: 480
-            y: 38
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t4_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t4
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t4
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-        - obj:
-            x: 12
-            y: 170
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t5_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t5
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t5
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-        - obj:
-            x: 168
-            y: 170
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t6_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t6
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t6
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-        - obj:
-            x: 324
-            y: 170
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t7_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t7
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t7
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-        - obj:
-            x: 480
-            y: 170
-            width: 148
-            height: 124
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 8
-                text: ${t8_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 128
-                long_mode: DOT
-            - label:
-                id: lbl_t8
-                x: 10
-                y: 26
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-            - line:
-                id: sp_t8
-                x: 10
-                y: 72
-                width: 128
-                height: 40
-                points:
-                - 0,39
-                - 127,39
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
         - label:
-            x: 14
-            y: 306
-            text: "\U000F058E"
-            text_font: mdi_18
+            x: 16
+            y: 60
+            text: "\U000F0F54"
+            text_font: mdi_24
             text_color: 0x9FB3C8
         - label:
-            x: 40
+            x: 52
+            y: 62
+            text: ${t3_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: sv_t3
+            x: -16
+            y: 58
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+        - obj:
+            x: 16
+            y: 104
+            width: 288
+            height: 1
+            styles: st_rule
+        - label:
+            x: 16
+            y: 124
+            text: "\U000F02E3"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 116
+            text: ${t8_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_t8
+            x: 52
+            y: 140
+            text: '--'
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            id: sv_t8
+            x: -16
+            y: 122
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+        - obj:
+            x: 16
+            y: 168
+            width: 288
+            height: 1
+            styles: st_rule
+        - label:
+            x: 16
+            y: 188
+            text: "\U000F1239"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 180
+            text: ${t7_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_t7
+            x: 52
+            y: 204
+            text: '--'
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            id: sv_t7
+            x: -16
+            y: 186
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+        - obj:
+            x: 16
+            y: 232
+            width: 288
+            height: 1
+            styles: st_rule
+        - label:
+            x: 16
+            y: 252
+            text: "\U000F09A0"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 244
+            text: ${t6_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_t6
+            x: 52
+            y: 268
+            text: '--'
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            id: sv_t6
+            x: -16
+            y: 250
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+        - obj:
+            x: 16
+            y: 296
+            width: 288
+            height: 1
+            styles: st_rule
+        - label:
+            x: 16
+            y: 316
+            text: "\U000F05A8"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
             y: 308
-            text: HUMIDITY
-            text_font: montserrat_12
+            text: ${t5_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_t5
+            x: 52
+            y: 332
+            text: '--'
+            text_font: montserrat_14
             text_color: 0x9FB3C8
-            text_letter_space: 2
-        - obj:
-            x: 12
-            y: 332
-            width: 202
-            height: 70
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 12
-                text: ${h1_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 120
-                long_mode: DOT
-            - label:
-                id: lbl_h1
-                x: -10
-                y: 8
-                text: --
-                text_font: montserrat_18
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - bar:
-                id: bar_h1
-                x: 10
-                y: 46
-                width: 182
-                height: 8
-                min_value: 0
-                max_value: 100
-                value: 0
-                bg_color: 0xFFFFFF
-                bg_opa: 14%
-                radius: 4
-                indicator:
-                  bg_color: 0x9CCFFF
-                  radius: 4
-        - obj:
-            x: 222
-            y: 332
-            width: 202
-            height: 70
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 12
-                text: ${h2_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 120
-                long_mode: DOT
-            - label:
-                id: lbl_h2
-                x: -10
-                y: 8
-                text: --
-                text_font: montserrat_18
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - bar:
-                id: bar_h2
-                x: 10
-                y: 46
-                width: 182
-                height: 8
-                min_value: 0
-                max_value: 100
-                value: 0
-                bg_color: 0xFFFFFF
-                bg_opa: 14%
-                radius: 4
-                indicator:
-                  bg_color: 0x9CCFFF
-                  radius: 4
-        - obj:
-            x: 432
-            y: 332
-            width: 202
-            height: 70
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 12
-                text: ${h3_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 120
-                long_mode: DOT
-            - label:
-                id: lbl_h3
-                x: -10
-                y: 8
-                text: --
-                text_font: montserrat_18
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - bar:
-                id: bar_h3
-                x: 10
-                y: 46
-                width: 182
-                height: 8
-                min_value: 0
-                max_value: 100
-                value: 0
-                bg_color: 0xFFFFFF
-                bg_opa: 14%
-                radius: 4
-                indicator:
-                  bg_color: 0x9CCFFF
-                  radius: 4
-        - obj:
-            x: 12
-            y: 410
-            width: 202
-            height: 70
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 12
-                text: ${h4_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 120
-                long_mode: DOT
-            - label:
-                id: lbl_h4
-                x: -10
-                y: 8
-                text: --
-                text_font: montserrat_18
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - bar:
-                id: bar_h4
-                x: 10
-                y: 46
-                width: 182
-                height: 8
-                min_value: 0
-                max_value: 100
-                value: 0
-                bg_color: 0xFFFFFF
-                bg_opa: 14%
-                radius: 4
-                indicator:
-                  bg_color: 0x9CCFFF
-                  radius: 4
-        - obj:
-            x: 222
-            y: 410
-            width: 202
-            height: 70
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 12
-                text: ${h5_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 120
-                long_mode: DOT
-            - label:
-                id: lbl_h5
-                x: -10
-                y: 8
-                text: --
-                text_font: montserrat_18
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - bar:
-                id: bar_h5
-                x: 10
-                y: 46
-                width: 182
-                height: 8
-                min_value: 0
-                max_value: 100
-                value: 0
-                bg_color: 0xFFFFFF
-                bg_opa: 14%
-                radius: 4
-                indicator:
-                  bg_color: 0x9CCFFF
-                  radius: 4
-        - obj:
-            x: 432
-            y: 410
-            width: 202
-            height: 70
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 10
-                y: 12
-                text: ${h6_name}
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                width: 120
-                long_mode: DOT
-            - label:
-                id: lbl_h6
-                x: -10
-                y: 8
-                text: --
-                text_font: montserrat_18
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - bar:
-                id: bar_h6
-                x: 10
-                y: 46
-                width: 182
-                height: 8
-                min_value: 0
-                max_value: 100
-                value: 0
-                bg_color: 0xFFFFFF
-                bg_opa: 14%
-                radius: 4
-                indicator:
-                  bg_color: 0x9CCFFF
-                  radius: 4
+        - label:
+            id: sv_t5
+            x: -16
+            y: 314
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
     - obj:
-        x: 668
+        x: 352
         y: 64
-        width: 340
-        height: 524
+        width: 320
+        height: 176
         styles: st_card
         scrollable: false
         widgets:
         - label:
             x: 14
             y: 12
-            text: "\U000F058C"
+            text: "\U000F112B"
+            text_font: mdi_18
+            text_color: 0x9FB3C8
+        - label:
+            x: 40
+            y: 14
+            text: ATTIC & GARAGE
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+            text_letter_space: 2
+        - label:
+            x: 16
+            y: 60
+            text: "\U000F112B"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 52
+            text: ${t1_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_t1
+            x: 52
+            y: 76
+            text: '--'
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            id: sv_t1
+            x: -16
+            y: 58
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+        - obj:
+            x: 16
+            y: 104
+            width: 288
+            height: 1
+            styles: st_rule
+        - label:
+            x: 16
+            y: 124
+            text: "\U000F06D9"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 116
+            text: ${t2_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_t2
+            x: 52
+            y: 140
+            text: '--'
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            id: sv_t2
+            x: -16
+            y: 122
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+    - obj:
+        x: 688
+        y: 64
+        width: 320
+        height: 240
+        styles: st_card
+        scrollable: false
+        widgets:
+        - label:
+            x: 14
+            y: 12
+            text: "\U000F0E66"
             text_font: mdi_18
             text_color: 0x9FB3C8
         - label:
@@ -5802,273 +5451,97 @@ lvgl:
             text_letter_space: 2
         - label:
             x: 16
-            y: 42
+            y: 60
+            text: "\U000F024A"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 52
             text: ${s1_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_s1
+            x: 52
+            y: 76
+            text: '--'
             text_font: montserrat_14
-            text_color: 0xF2F6FA
+            text_color: 0x9FB3C8
         - label:
-            id: lbl_s1
+            id: sv_s1
             x: -16
-            y: 40
-            text: --
-            text_font: montserrat_16
-            text_color: 0xF2F6FA
+            y: 58
             align: TOP_RIGHT
-        - bar:
-            id: bar_s1
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+        - obj:
             x: 16
-            y: 68
-            width: 306
-            height: 8
-            min_value: 0
-            max_value: 100
-            value: 0
-            bg_color: 0xFFFFFF
-            bg_opa: 14%
-            radius: 4
-            indicator:
-              bg_color: 0x3DD68C
-              radius: 4
+            y: 104
+            width: 288
+            height: 1
+            styles: st_rule
         - label:
             x: 16
-            y: 100
+            y: 124
+            text: "\U000F024A"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 116
             text: ${s2_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_s2
+            x: 52
+            y: 140
+            text: '--'
             text_font: montserrat_14
-            text_color: 0xF2F6FA
+            text_color: 0x9FB3C8
         - label:
-            id: lbl_s2
+            id: sv_s2
             x: -16
-            y: 98
-            text: --
-            text_font: montserrat_16
-            text_color: 0xF2F6FA
+            y: 122
             align: TOP_RIGHT
-        - bar:
-            id: bar_s2
+            text: '--'
+            text_font: montserrat_24
+            text_color: 0xF2F6FA
+        - obj:
             x: 16
-            y: 126
-            width: 306
-            height: 8
-            min_value: 0
-            max_value: 100
-            value: 0
-            bg_color: 0xFFFFFF
-            bg_opa: 14%
-            radius: 4
-            indicator:
-              bg_color: 0x3DD68C
-              radius: 4
+            y: 168
+            width: 288
+            height: 1
+            styles: st_rule
         - label:
             x: 16
-            y: 158
+            y: 188
+            text: "\U000F1055"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            x: 52
+            y: 180
             text: ${s3_name}
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: ss_s3
+            x: 52
+            y: 204
+            text: '--'
             text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            id: sv_s3
+            x: -16
+            y: 186
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_24
             text_color: 0xF2F6FA
-        - label:
-            id: lbl_s3
-            x: -16
-            y: 156
-            text: --
-            text_font: montserrat_16
-            text_color: 0xF2F6FA
-            align: TOP_RIGHT
-        - bar:
-            id: bar_s3
-            x: 16
-            y: 184
-            width: 306
-            height: 8
-            min_value: 0
-            max_value: 100
-            value: 0
-            bg_color: 0xFFFFFF
-            bg_opa: 14%
-            radius: 4
-            indicator:
-              bg_color: 0x3DD68C
-              radius: 4
-        - label:
-            x: 14
-            y: 222
-            text: "\U000F050F"
-            text_font: mdi_18
-            text_color: 0x9FB3C8
-        - label:
-            x: 40
-            y: 224
-            text: TEMPERATURES - 24 H
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            text_letter_space: 2
-        - obj:
-            x: 16
-            y: 262
-            width: 306
-            height: 1
-            styles: st_rule
-            scrollable: false
-        - obj:
-            x: 16
-            y: 318
-            width: 306
-            height: 1
-            styles: st_rule
-            scrollable: false
-        - obj:
-            x: 16
-            y: 374
-            width: 306
-            height: 1
-            styles: st_rule
-            scrollable: false
-        - line:
-            id: ch_a
-            x: 16
-            y: 248
-            width: 306
-            height: 180
-            points:
-            - 0,179
-            - 305,179
-            line_width: 2
-            line_color: 0xFFB547
-            line_rounded: true
-        - line:
-            id: ch_b
-            x: 16
-            y: 248
-            width: 306
-            height: 180
-            points:
-            - 0,179
-            - 305,179
-            line_width: 2
-            line_color: 0xC9A0FF
-            line_rounded: true
-        - line:
-            id: ch_c
-            x: 16
-            y: 248
-            width: 306
-            height: 180
-            points:
-            - 0,179
-            - 305,179
-            line_width: 2
-            line_color: 0x3DD68C
-            line_rounded: true
-        - line:
-            id: ch_d
-            x: 16
-            y: 248
-            width: 306
-            height: 180
-            points:
-            - 0,179
-            - 305,179
-            line_width: 2
-            line_color: 0x9CCFFF
-            line_rounded: true
-        - label:
-            id: ch_lo
-            x: 16
-            y: 432
-            text: '-'
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-        - label:
-            id: ch_hi
-            x: -16
-            y: 432
-            text: '-'
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            align: TOP_RIGHT
-        - label:
-            x: 16
-            y: 452
-            text: 24 h ago
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-        - label:
-            x: -16
-            y: 452
-            text: now
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            align: TOP_RIGHT
-        - obj:
-            x: 16
-            y: 485
-            width: 12
-            height: 4
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFB547
-            bg_opa: 100%
-            radius: 2
-        - label:
-            x: 32
-            y: 480
-            text: ${t1_name}
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            width: 130
-            long_mode: DOT
-        - obj:
-            x: 172
-            y: 485
-            width: 12
-            height: 4
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xC9A0FF
-            bg_opa: 100%
-            radius: 2
-        - label:
-            x: 188
-            y: 480
-            text: ${t2_name}
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            width: 130
-            long_mode: DOT
-        - obj:
-            x: 16
-            y: 503
-            width: 12
-            height: 4
-            styles: st_plain
-            scrollable: false
-            bg_color: 0x3DD68C
-            bg_opa: 100%
-            radius: 2
-        - label:
-            x: 32
-            y: 498
-            text: ${t5_name}
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            width: 130
-            long_mode: DOT
-        - obj:
-            x: 172
-            y: 503
-            width: 12
-            height: 4
-            styles: st_plain
-            scrollable: false
-            bg_color: 0x9CCFFF
-            bg_opa: 100%
-            radius: 2
-        - label:
-            x: 188
-            y: 498
-            text: ${t3_name}
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            width: 130
-            long_mode: DOT
   - id: page_plants
     bg_color: 0x071B33
     bg_grad_color: 0x0B4A57
@@ -7908,111 +7381,343 @@ lvgl:
         id: tab_settings
         state:
           checked: 'false'
+    - script.execute: hvac_render
     - script.execute: hist_render
+    - script.execute: runtime_tick
     widgets:
     - obj:
         x: 16
         y: 64
-        width: 300
-        height: 204
+        width: 488
+        height: 524
         styles: st_card
         scrollable: false
         widgets:
         - label:
             x: 14
             y: 12
-            text: "\U000F001B"
+            text: "\U000F0510"
             text_font: mdi_18
             text_color: 0x9FB3C8
         - label:
             x: 40
             y: 14
-            text: HVAC PLENUM
+            text: AIR TEMPERATURES
             text_font: montserrat_12
             text_color: 0x9FB3C8
             text_letter_space: 2
-        - meter:
-            id: plenum_meter
-            x: 8
-            y: 38
-            width: 150
-            height: 150
-            bg_opa: 0%
-            border_width: 0
-            text_font: montserrat_10
-            text_color: 0x9FB3C8
-            indicator:
-              bg_color: 0xF2F6FA
-              width: 10
-              height: 10
-              radius: 5
-            scales:
-            - range_from: ${plenum_min}
-              range_to: ${plenum_max}
-              angle_range: 240
-              rotation: 150
-              ticks:
-                count: 21
-                width: 2
-                length: 5
-                color: 0x5E7489
-                major:
-                  stride: 5
-                  width: 3
-                  length: 9
-                  color: 0x9FB3C8
-                  label_gap: 6
-              indicators:
-              - tick_style:
-                  start_value: ${plenum_min}
-                  end_value: ${plenum_max}
-                  color_start: 0x4AA3FF
-                  color_end: 0xFF6B6B
-                  width: 3
-              - line:
-                  id: plenum_needle
-                  width: 3
-                  color: 0xF2F6FA
-                  length: 70%
-                  value: 0
         - label:
-            x: 170
-            y: 52
-            text: Supply air
+            id: hv_st_icon
+            x: 16
+            y: 44
+            text: "\U000F001B"
+            text_font: mdi_24
+            text_color: 0x9FB3C8
+        - label:
+            id: hv_st_txt
+            x: 50
+            y: 45
+            text: '--'
+            text_font: montserrat_20
+            text_color: 0xF2F6FA
+        - label:
+            id: hv_st_set
+            x: -16
+            y: 50
+            align: TOP_RIGHT
+            text: ''
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - obj:
+            x: 16
+            y: 84
+            width: 144
+            height: 96
+            styles: st_tile
+            scrollable: false
+            widgets:
+            - label:
+                x: 12
+                y: 10
+                text: ${t3_name}
+                text_font: montserrat_14
+                text_color: 0x9FB3C8
+            - label:
+                id: hv_c_ret
+                x: 12
+                y: 32
+                text: '--'
+                text_font: montserrat_32
+                text_color: 0xF2F6FA
+        - obj:
+            x: 172
+            y: 84
+            width: 144
+            height: 96
+            styles: st_tile
+            scrollable: false
+            widgets:
+            - label:
+                x: 12
+                y: 10
+                text: ${t4_name}
+                text_font: montserrat_14
+                text_color: 0x9FB3C8
+            - label:
+                id: hv_c_ple
+                x: 12
+                y: 32
+                text: '--'
+                text_font: montserrat_32
+                text_color: 0x9CCFFF
+        - obj:
+            x: 328
+            y: 84
+            width: 144
+            height: 96
+            styles: st_tile
+            scrollable: false
+            widgets:
+            - label:
+                x: 12
+                y: 10
+                text: ${t1_name}
+                text_font: montserrat_14
+                text_color: 0x9FB3C8
+            - label:
+                id: hv_c_att
+                x: 12
+                y: 32
+                text: '--'
+                text_font: montserrat_32
+                text_color: 0xFF9500
+        - label:
+            x: 16
+            y: 198
+            text: Drop across the coil
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            id: hv_drop_val
+            x: -116
+            y: 195
+            align: TOP_RIGHT
+            text: '--'
+            text_font: montserrat_18
+            text_color: 0xF2F6FA
+        - label:
+            id: hv_drop_st
+            x: -16
+            y: 198
+            align: TOP_RIGHT
+            text: ''
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - obj:
+            x: 16
+            y: 226
+            width: 456
+            height: 8
+            styles: st_rule
+            radius: 4
+        - obj:
+            id: hv_drop_fill
+            x: 16
+            y: 226
+            width: 1
+            height: 8
+            styles: st_rule
+            radius: 4
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
+        - obj:
+            id: hv_tick_lo
+            x: 16
+            y: 221
+            width: 2
+            height: 18
+            styles: st_rule
+            bg_color: 0xF2F6FA
+            bg_opa: 70%
+            radius: 1
+        - obj:
+            id: hv_tick_hi
+            x: 16
+            y: 221
+            width: 2
+            height: 18
+            styles: st_rule
+            bg_color: 0xF2F6FA
+            bg_opa: 70%
+            radius: 1
+        - label:
+            x: 16
+            y: 244
+            text: 0°
             text_font: montserrat_12
             text_color: 0x9FB3C8
         - label:
-            id: lbl_plenum
-            x: 170
-            y: 72
-            text: --
-            text_font: montserrat_40
-            text_color: 0xF2F6FA
+            x: -16
+            y: 244
+            align: TOP_RIGHT
+            text: ${coil_drop_scale}°
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            x: 0
+            y: 244
+            align: TOP_MID
+            text: 'healthy ${coil_drop_low}° to ${coil_drop_high}°'
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
         - obj:
-            x: 170
-            y: 130
-            width: 114
+            x: 16
+            y: 280
+            width: 10
+            height: 10
+            styles: st_rule
+            bg_color: 0xF2F6FA
+            bg_opa: COVER
+            radius: 2
+        - label:
+            x: 32
+            y: 276
+            text: ${t3_name}
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - obj:
+            x: 126
+            y: 280
+            width: 10
+            height: 10
+            styles: st_rule
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
+            radius: 2
+        - label:
+            x: 142
+            y: 276
+            text: ${t4_name}
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - obj:
+            x: 236
+            y: 280
+            width: 10
+            height: 10
+            styles: st_rule
+            bg_color: 0xFF9500
+            bg_opa: COVER
+            radius: 2
+        - label:
+            x: 252
+            y: 276
+            text: ${t1_name}
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - label:
+            x: -16
+            y: 276
+            align: TOP_RIGHT
+            text: Last 24 h
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - obj:
+            x: 16
+            y: 302
+            width: 456
             height: 1
             styles: st_rule
-            scrollable: false
+        - obj:
+            x: 16
+            y: 394
+            width: 456
+            height: 1
+            styles: st_rule
+        - obj:
+            x: 16
+            y: 486
+            width: 456
+            height: 1
+            styles: st_rule
         - label:
-            x: 170
-            y: 142
-            text: Last 24 h
+            id: hv_g_hi
+            x: -16
+            y: 304
+            align: TOP_RIGHT
+            text: ''
             text_font: montserrat_12
             text_color: 0x9FB3C8
         - label:
-            id: lbl_plen_range
-            x: 170
-            y: 160
-            text: '-'
-            text_font: montserrat_14
-            text_color: 0xF2F6FA
+            id: hv_g_mid
+            x: -16
+            y: 396
+            align: TOP_RIGHT
+            text: ''
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            id: hv_g_lo
+            x: -16
+            y: 470
+            align: TOP_RIGHT
+            text: ''
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - line:
+            id: hv_ln_att
+            x: 16
+            y: 302
+            width: 420
+            height: 184
+            points:
+            - 0,183
+            - 419,183
+            line_width: 2
+            line_color: 0xFF9500
+            line_rounded: true
+        - line:
+            id: hv_ln_ret
+            x: 16
+            y: 302
+            width: 420
+            height: 184
+            points:
+            - 0,183
+            - 419,183
+            line_width: 2
+            line_color: 0xF2F6FA
+            line_rounded: true
+        - line:
+            id: hv_ln_ple
+            x: 16
+            y: 302
+            width: 420
+            height: 184
+            points:
+            - 0,183
+            - 419,183
+            line_width: 2
+            line_color: 0x9CCFFF
+            line_rounded: true
+        - label:
+            x: 16
+            y: 494
+            text: 24 h ago
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            x: -16
+            y: 494
+            align: TOP_RIGHT
+            text: now
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
     - obj:
-        x: 16
-        y: 280
-        width: 300
-        height: 308
+        x: 520
+        y: 64
+        width: 488
+        height: 524
         styles: st_card
         scrollable: false
         widgets:
@@ -8025,1057 +7730,725 @@ lvgl:
         - label:
             x: 40
             y: 14
-            text: DAILY RUNTIME
+            text: RUNTIME
             text_font: montserrat_12
             text_color: 0x9FB3C8
             text_letter_space: 2
-        - label:
-            id: lbl_runtime
-            x: 16
-            y: 42
-            text: --
-            text_font: montserrat_28
-            text_color: 0xF2F6FA
-        - label:
-            x: 16
-            y: 80
-            text: today
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-        - label:
-            id: lbl_hvac_run
-            text: '-'
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            bg_color: 0x9FB3C8
-            bg_opa: 16%
-            radius: 11
-            pad_left: 9
-            pad_right: 9
-            pad_top: 3
-            pad_bottom: 3
-            align: TOP_RIGHT
-            x: -16
-            y: 48
         - obj:
-            x: 14
-            y: 112
-            width: 270
-            height: 1
+            id: rt_dot
+            x: 18
+            y: 51
+            width: 12
+            height: 12
             styles: st_rule
-            scrollable: false
+            radius: 6
+            bg_color: 0x6E8094
+            bg_opa: COVER
         - label:
-            x: 16
-            y: 128
-            text: Running time per 30 minutes
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-        - obj:
-            id: hv_seg_0
-            x: 16
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_1
-            x: 22
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_2
-            x: 28
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_3
-            x: 33
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_4
-            x: 39
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_5
-            x: 45
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_6
-            x: 50
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_7
-            x: 56
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_8
-            x: 62
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_9
-            x: 68
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_10
-            x: 74
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_11
-            x: 79
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_12
-            x: 85
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_13
-            x: 91
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_14
-            x: 96
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_15
-            x: 102
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_16
-            x: 108
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_17
-            x: 114
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_18
-            x: 120
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_19
-            x: 125
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_20
-            x: 131
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_21
-            x: 137
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_22
-            x: 142
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_23
-            x: 148
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_24
-            x: 154
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_25
-            x: 160
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_26
-            x: 166
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_27
-            x: 171
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_28
-            x: 177
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_29
-            x: 183
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_30
-            x: 188
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_31
-            x: 194
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_32
-            x: 200
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_33
-            x: 206
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_34
-            x: 212
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_35
-            x: 217
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_36
-            x: 223
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_37
-            x: 229
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_38
-            x: 234
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_39
-            x: 240
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_40
-            x: 246
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_41
-            x: 252
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_42
-            x: 258
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_43
-            x: 263
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_44
-            x: 269
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_45
-            x: 275
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_46
-            x: 280
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - obj:
-            id: hv_seg_47
-            x: 286
-            y: 156
-            width: 5
-            height: 92
-            styles: st_plain
-            scrollable: false
-            bg_color: 0xFFFFFF
-            bg_opa: 10%
-            radius: 1
-        - label:
-            x: 12
-            y: 256
-            text: 12a
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-        - label:
-            x: 81
-            y: 256
-            text: 6a
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-        - label:
-            x: 150
-            y: 256
-            text: 12p
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-        - label:
-            x: 219
-            y: 256
-            text: 6p
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-    - obj:
-        x: 328
-        y: 64
-        width: 340
-        height: 524
-        styles: st_card
-        scrollable: false
-        widgets:
-        - label:
-            x: 14
-            y: 12
-            text: "\U000F050F"
-            text_font: mdi_18
-            text_color: 0x9FB3C8
-        - label:
+            id: rt_state
             x: 40
-            y: 14
-            text: TRENDS - 24 H
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            text_letter_space: 2
-        - obj:
-            x: 12
-            y: 40
-            width: 314
-            height: 152
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 12
-                y: 10
-                text: ${t3_name}
-                text_font: montserrat_14
-                text_color: 0x9FB3C8
-            - label:
-                id: lbl_hv_t3
-                x: -12
-                y: 6
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - line:
-                id: sp_hv_kit
-                x: 12
-                y: 44
-                width: 290
-                height: 76
-                points:
-                - 0,75
-                - 289,75
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-            - label:
-                id: lbl_hv_t3_min
-                x: 12
-                y: 126
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-            - label:
-                id: lbl_hv_t3_max
-                x: -12
-                y: 126
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                align: TOP_RIGHT
-        - obj:
-            x: 12
-            y: 200
-            width: 314
-            height: 152
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 12
-                y: 10
-                text: ${t1_name}
-                text_font: montserrat_14
-                text_color: 0x9FB3C8
-            - label:
-                id: lbl_hv_t1
-                x: -12
-                y: 6
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - line:
-                id: sp_hv_att
-                x: 12
-                y: 44
-                width: 290
-                height: 76
-                points:
-                - 0,75
-                - 289,75
-                line_width: 2
-                line_color: 0xFFB547
-                line_rounded: true
-            - label:
-                id: lbl_hv_t1_min
-                x: 12
-                y: 126
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-            - label:
-                id: lbl_hv_t1_max
-                x: -12
-                y: 126
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                align: TOP_RIGHT
-        - obj:
-            x: 12
-            y: 360
-            width: 314
-            height: 152
-            styles: st_tile
-            scrollable: false
-            widgets:
-            - label:
-                x: 12
-                y: 10
-                text: ${t4_name}
-                text_font: montserrat_14
-                text_color: 0x9FB3C8
-            - label:
-                id: lbl_hv_t4
-                x: -12
-                y: 6
-                text: --
-                text_font: montserrat_24
-                text_color: 0xF2F6FA
-                align: TOP_RIGHT
-            - line:
-                id: sp_hv_ple
-                x: 12
-                y: 44
-                width: 290
-                height: 76
-                points:
-                - 0,75
-                - 289,75
-                line_width: 2
-                line_color: 0x9CCFFF
-                line_rounded: true
-            - label:
-                id: lbl_hv_t4_min
-                x: 12
-                y: 126
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-            - label:
-                id: lbl_hv_t4_max
-                x: -12
-                y: 126
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
-                align: TOP_RIGHT
-    - obj:
-        x: 680
-        y: 64
-        width: 328
-        height: 204
-        styles: st_card
-        scrollable: false
-        widgets:
-        - label:
-            x: 14
-            y: 12
-            text: "\U000F112B"
-            text_font: mdi_18
-            text_color: 0x9FB3C8
-        - label:
-            x: 40
-            y: 14
-            text: ATTIC VENT
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            text_letter_space: 2
-        - obj:
-            id: att_dot
-            x: 14
-            y: 40
-            width: 56
-            height: 56
-            styles: st_dot
-            scrollable: false
-            radius: 28
-            checked:
-              bg_color: 0xFF9500
-              bg_opa: 20%
-              text_color: 0xFF9500
-            widgets:
-            - label:
-                text: "\U000F112B"
-                text_font: mdi_36
-                align: CENTER
-        - label:
-            id: att_state
-            x: 84
-            y: 46
-            text: '-'
-            text_font: montserrat_24
+            y: 45
+            text: '--'
+            text_font: montserrat_20
             text_color: 0xF2F6FA
         - label:
-            id: att_sub
-            x: 84
-            y: 78
-            text: '-'
-            text_font: montserrat_12
+            id: rt_for
+            x: -16
+            y: 50
+            align: TOP_RIGHT
+            text: ''
+            text_font: montserrat_14
             text_color: 0x9FB3C8
-        - button:
-            x: 14
-            y: 132
-            width: 144
-            height: 52
-            styles: st_btn
-            pressed:
-              bg_opa: 22%
-            on_click:
-            - homeassistant.action:
-                action: cover.open_cover
-                data:
-                  entity_id: ${attic_vent_entity}
-            layout:
-              type: flex
-              flex_flow: ROW
-              flex_align_main: CENTER
-              flex_align_cross: CENTER
-              flex_align_track: CENTER
-              pad_column: 6
+        - obj:
+            x: 16
+            y: 84
+            width: 222
+            height: 96
+            styles: st_tile
+            scrollable: false
             widgets:
             - label:
-                text: "\U000F005D"
-                text_font: mdi_24
-            - label:
-                text: OPEN
+                x: 12
+                y: 10
+                text: Today
                 text_font: montserrat_14
-        - button:
-            x: 168
-            y: 132
-            width: 144
-            height: 52
-            styles: st_btn
-            pressed:
-              bg_opa: 22%
-            on_click:
-            - homeassistant.action:
-                action: cover.close_cover
-                data:
-                  entity_id: ${attic_vent_entity}
-            layout:
-              type: flex
-              flex_flow: ROW
-              flex_align_main: CENTER
-              flex_align_cross: CENTER
-              flex_align_track: CENTER
-              pad_column: 6
-            widgets:
+                text_color: 0x9FB3C8
             - label:
-                text: "\U000F0045"
-                text_font: mdi_24
-            - label:
-                text: CLOSE
-                text_font: montserrat_14
-    - obj:
-        x: 680
-        y: 280
-        width: 328
-        height: 308
-        styles: st_card
-        scrollable: false
-        widgets:
-        - label:
-            x: 14
-            y: 12
-            text: "\U000F0210"
-            text_font: mdi_18
-            text_color: 0x9FB3C8
-        - label:
-            x: 40
-            y: 14
-            text: AIR HANDLER
-            text_font: montserrat_12
-            text_color: 0x9FB3C8
-            text_letter_space: 2
+                id: rt_today
+                x: 12
+                y: 32
+                text: '--'
+                text_font: montserrat_32
+                text_color: 0xF2F6FA
         - button:
-            id: hv_fan_row
-            x: 6
-            y: 40
-            width: 314
-            height: 56
-            styles: st_ghost
+            x: 250
+            y: 84
+            width: 222
+            height: 96
+            styles: st_tile
             pressed:
-              bg_opa: 10%
-            on_click:
+              bg_opa: 16%
+            on_short_click:
             - homeassistant.action:
                 action: switch.toggle
                 data:
                   entity_id: ${hvac_fan_switch}
             widgets:
-            - obj:
-                id: hv_fan_dot
-                x: 4
-                y: 8
-                width: 40
-                height: 40
-                styles: st_dot
-                scrollable: false
-                clickable: false
-                checked:
-                  bg_color: 0xFF9500
-                  bg_opa: 20%
-                  text_color: 0xFF9500
-                widgets:
-                - label:
-                    text: "\U000F0210"
-                    text_font: mdi_24
-                    align: CENTER
             - label:
-                x: 56
-                y: 9
-                text: HVAC Fan
-                text_font: montserrat_16
-                text_color: 0xF2F6FA
-            - label:
-                id: hv_fan_sub
-                x: 56
-                y: 31
-                text: Tap to change
-                text_font: montserrat_12
+                x: 12
+                y: 10
+                text: Blower
+                text_font: montserrat_14
                 text_color: 0x9FB3C8
             - label:
-                id: hv_fan_speed
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0xFFB547
-                bg_color: 0xFFB547
-                bg_opa: 16%
-                radius: 11
-                pad_left: 9
-                pad_right: 9
-                pad_top: 3
-                pad_bottom: 3
-                align: RIGHT_MID
-                x: -10
-        - button:
-            id: hv_th_row
-            x: 6
-            y: 104
-            width: 314
-            height: 56
-            styles: st_ghost
-            pressed:
-              bg_opa: 10%
-            on_click:
-            - lvgl.page.show: page_home
-            widgets:
-            - obj:
-                id: hv_th_dot
-                x: 4
-                y: 8
-                width: 40
-                height: 40
-                styles: st_dot
-                scrollable: false
-                clickable: false
-                checked:
-                  bg_color: 0xFF9500
-                  bg_opa: 20%
-                  text_color: 0xFF9500
-                widgets:
-                - label:
-                    text: "\U000F0393"
-                    text_font: mdi_24
-                    align: CENTER
-            - label:
-                x: 56
-                y: 9
-                text: Thermostat
-                text_font: montserrat_16
+                id: rt_blower
+                x: 12
+                y: 32
+                text: '--'
+                text_font: montserrat_32
                 text_color: 0xF2F6FA
-            - label:
-                id: hv_th_sub
-                x: 56
-                y: 31
-                text: '-'
-                text_font: montserrat_12
-                text_color: 0x9FB3C8
             - label:
                 x: -12
-                text: "\U000F0142"
+                y: 12
+                align: TOP_RIGHT
+                text: "\U000F0210"
                 text_font: mdi_24
-                align: RIGHT_MID
+                text_color: 0xFF9500
+            - label:
+                x: 12
+                y: 72
+                text: Tap to change speed
+                text_font: montserrat_12
                 text_color: 0x9FB3C8
+        - label:
+            x: 16
+            y: 198
+            text: Today, by half hour
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
         - obj:
-            x: 14
-            y: 176
-            width: 298
+            id: rt_seg_0
+            x: 16
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_1
+            x: 26
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_2
+            x: 35
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_3
+            x: 44
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_4
+            x: 54
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_5
+            x: 64
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_6
+            x: 73
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_7
+            x: 82
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_8
+            x: 92
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_9
+            x: 102
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_10
+            x: 111
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_11
+            x: 120
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_12
+            x: 130
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_13
+            x: 140
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_14
+            x: 149
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_15
+            x: 158
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_16
+            x: 168
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_17
+            x: 178
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_18
+            x: 187
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_19
+            x: 196
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_20
+            x: 206
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_21
+            x: 216
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_22
+            x: 225
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_23
+            x: 234
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_24
+            x: 244
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_25
+            x: 254
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_26
+            x: 263
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_27
+            x: 272
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_28
+            x: 282
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_29
+            x: 292
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_30
+            x: 301
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_31
+            x: 310
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_32
+            x: 320
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_33
+            x: 330
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_34
+            x: 339
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_35
+            x: 348
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_36
+            x: 358
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_37
+            x: 368
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_38
+            x: 377
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_39
+            x: 386
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_40
+            x: 396
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_41
+            x: 406
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_42
+            x: 415
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_43
+            x: 424
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_44
+            x: 434
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_45
+            x: 444
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_46
+            x: 453
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - obj:
+            id: rt_seg_47
+            x: 462
+            y: 222
+            width: 8
+            height: 26
+            styles: st_rule
+            radius: 2
+        - label:
+            x: 16
+            y: 254
+            text: 12a
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            x: 130
+            y: 254
+            text: 6a
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            x: 244
+            y: 254
+            text: 12p
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            x: 358
+            y: 254
+            text: 6p
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            x: -16
+            y: 254
+            align: TOP_RIGHT
+            text: 12a
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - label:
+            x: 16
+            y: 288
+            text: Last 7 days, hours
+            text_font: montserrat_14
+            text_color: 0x9FB3C8
+        - obj:
+            x: 16
+            y: 452
+            width: 456
             height: 1
             styles: st_rule
-            scrollable: false
+        - obj:
+            id: rt_wb_0
+            x: 31
+            y: 449
+            width: 36
+            height: 3
+            styles: st_rule
+            radius: 4
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
         - label:
-            x: 16
-            y: 192
-            text: Plenum
-            text_font: montserrat_14
-            text_color: 0x9FB3C8
-        - label:
-            id: hv_ple2
-            x: -16
-            y: 192
-            text: --
-            text_font: montserrat_14
+            id: rt_wv_0
+            x: 19
+            y: 430
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
             text_color: 0xF2F6FA
-            align: TOP_RIGHT
         - label:
-            x: 16
-            y: 222
-            text: Attic
-            text_font: montserrat_14
+            id: rt_wd_0
+            x: 19
+            y: 460
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
             text_color: 0x9FB3C8
+        - obj:
+            id: rt_wb_1
+            x: 96
+            y: 449
+            width: 36
+            height: 3
+            styles: st_rule
+            radius: 4
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
         - label:
-            id: hv_att2
-            x: -16
-            y: 222
-            text: --
-            text_font: montserrat_14
+            id: rt_wv_1
+            x: 84
+            y: 430
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
             text_color: 0xF2F6FA
-            align: TOP_RIGHT
         - label:
-            x: 16
-            y: 252
-            text: ${t3_name}
-            text_font: montserrat_14
+            id: rt_wd_1
+            x: 84
+            y: 460
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
             text_color: 0x9FB3C8
+        - obj:
+            id: rt_wb_2
+            x: 161
+            y: 449
+            width: 36
+            height: 3
+            styles: st_rule
+            radius: 4
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
         - label:
-            id: hv_kit2
-            x: -16
-            y: 252
-            text: --
-            text_font: montserrat_14
+            id: rt_wv_2
+            x: 149
+            y: 430
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
             text_color: 0xF2F6FA
-            align: TOP_RIGHT
+        - label:
+            id: rt_wd_2
+            x: 149
+            y: 460
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - obj:
+            id: rt_wb_3
+            x: 226
+            y: 449
+            width: 36
+            height: 3
+            styles: st_rule
+            radius: 4
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
+        - label:
+            id: rt_wv_3
+            x: 214
+            y: 430
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0xF2F6FA
+        - label:
+            id: rt_wd_3
+            x: 214
+            y: 460
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - obj:
+            id: rt_wb_4
+            x: 291
+            y: 449
+            width: 36
+            height: 3
+            styles: st_rule
+            radius: 4
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
+        - label:
+            id: rt_wv_4
+            x: 279
+            y: 430
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0xF2F6FA
+        - label:
+            id: rt_wd_4
+            x: 279
+            y: 460
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - obj:
+            id: rt_wb_5
+            x: 356
+            y: 449
+            width: 36
+            height: 3
+            styles: st_rule
+            radius: 4
+            bg_color: 0x9CCFFF
+            bg_opa: COVER
+        - label:
+            id: rt_wv_5
+            x: 344
+            y: 430
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0xF2F6FA
+        - label:
+            id: rt_wd_5
+            x: 344
+            y: 460
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
+        - obj:
+            id: rt_wb_6
+            x: 421
+            y: 449
+            width: 36
+            height: 3
+            styles: st_rule
+            radius: 4
+            bg_color: 0xFF9500
+            bg_opa: COVER
+        - label:
+            id: rt_wv_6
+            x: 409
+            y: 430
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0xF2F6FA
+        - label:
+            id: rt_wd_6
+            x: 409
+            y: 460
+            width: 60
+            text_align: CENTER
+            text: '-'
+            text_font: montserrat_12
+            text_color: 0x9FB3C8
   - id: page_settings
     bg_color: 0x071B33
     bg_grad_color: 0x0B4A57
