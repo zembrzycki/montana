@@ -56,7 +56,6 @@ logger:
 # ---- Wi-Fi: the P4 has no radio, the ESP32-C6 is its Wi-Fi 6 (2.4 GHz) NIC ---
 esp32_hosted:
   variant: esp32c6
-  active_high: true
   reset_pin: GPIO32
   cmd_pin: GPIO19
   clk_pin: GPIO18
