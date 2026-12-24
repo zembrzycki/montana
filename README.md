@@ -7,7 +7,7 @@ ESPHome + LVGL code for the two Home Assistant wall panels at Montana's house:
 | 10.1" CrowPanel | `montana-panel` | Elecrow CrowPanel Advanced 10.1" ESP32-P4 (DHE04310D), 1024x600 |
 | Z-Rated 4.3" | `zrated-bedroom` | Waveshare ESP32-S3-Touch-LCD-4.3, 800x480 |
 
-Same layout as the Z-Rated repos ([crowpanel](https://github.com/zembrzycki/crowpanel), [zrated-scene-controller](https://github.com/zembrzycki/zrated-scene-controller)): all the code lives here, and each panel in ESPHome has a small local file that pulls it in with `packages:` and adds only its secrets.
+Same layout as the Z-Rated repos ([crowpanel](https://github.com/7p-net/crowpanel), [zrated-scene-controller](https://github.com/7p-net/zrated-scene-controller)): all the code lives here, and each panel in ESPHome has a small local file that pulls it in with `packages:` and adds only its secrets.
 
 ## Files
 

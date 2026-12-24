@@ -1,7 +1,7 @@
 # =============================================================================
 #  z-rated-10-local.yaml  -  LOCAL file for Montana's 10.1" CrowPanel
 #  Paste this over the panel's YAML in ESPHome (montana-panel.yaml). All other code comes from
-#  github.com/zembrzycki/montana; only secrets and per-panel values live here.
+#  github.com/7p-net/montana; only secrets and per-panel values live here.
 #  secrets.yaml needs: wifi_ssid, wifi_password, api_key, ota_pass
 # =============================================================================
 substitutions:
@@ -11,7 +11,7 @@ substitutions:
 
 packages:
   remote_package:
-    url: https://github.com/zembrzycki/montana
+    url: https://github.com/7p-net/montana
     ref: main
     files:
       - z-rated-10-base.yaml

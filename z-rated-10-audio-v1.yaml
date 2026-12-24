@@ -11,7 +11,7 @@ substitutions:
   amp_poll_interval: "50ms"     # how fast the amps follow the speaker
   audio_sample_rate: "48000"
   # Notification preamble, stored in flash. Downloaded once at build time.
-  chime_file: https://raw.githubusercontent.com/zembrzycki/montana/main/sounds/ship-preamble.mp3
+  chime_file: https://raw.githubusercontent.com/7p-net/montana/main/sounds/ship-preamble.mp3
 
 i2s_audio:
   - id: i2s_out

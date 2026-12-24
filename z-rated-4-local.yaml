@@ -1,7 +1,7 @@
 # =============================================================================
 #  z-rated-4-local.yaml  -  LOCAL file for Montana's Z-Rated 4.3" panel
 #  Paste this over the panel's YAML in ESPHome (zrated-bedroom.yaml), with custom/logo.bmp next
-#  to it. Everything else comes from github.com/zembrzycki/montana.
+#  to it. Everything else comes from github.com/7p-net/montana.
 #  secrets.yaml needs: wifi_ssid, wifi_password, ota_pass
 # =============================================================================
 substitutions:
@@ -9,7 +9,7 @@ substitutions:
 
 packages:
   remote_package:
-    url: https://github.com/zembrzycki/montana
+    url: https://github.com/7p-net/montana
     ref: main
     files:
       - z-rated-4-base.yaml
