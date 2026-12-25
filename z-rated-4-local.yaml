@@ -1,5 +1,7 @@
 # =============================================================================
 #  z-rated-4-local.yaml  -  LOCAL file for Montana's Z-Rated 4.3" bedroom panel
+#  RETIRED: this panel now builds from github.com/7p-net/zrated as
+#  zrated-bedroom-w4 (use local/alpha/zrated-bedroom-w4.yaml there). Kept for rollback.
 #  Device name zrated-bedroom-w4 (was zrated-bedroom).
 #  In ESPHome: create a new device file named zrated-bedroom-w4.yaml, paste
 #  this in, install, then delete zrated-bedroom.yaml. Keep custom/logo.bmp.

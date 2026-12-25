@@ -1,7 +1,7 @@
 # =============================================================================
 #  z-rated-10-local.yaml  -  LOCAL file for Montana's 10.1" CrowPanel
 #  RETIRED: this panel now builds from github.com/7p-net/zrated as
-#  zrated-office-c10 (use local/zrated-office-c10.yaml there). Kept for rollback.
+#  zrated-office-c10 (use local/alpha/zrated-office-c10.yaml there). Kept for rollback.
 #  Paste this over the panel's YAML in ESPHome (montana-panel.yaml). All other code comes from
 #  github.com/7p-net/montana; only secrets and per-panel values live here.
 #  secrets.yaml needs: wifi_ssid, wifi_password, api_key, ota_pass
