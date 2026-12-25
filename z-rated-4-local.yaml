@@ -1,16 +1,21 @@
 # =============================================================================
-#  z-rated-4-local.yaml  -  LOCAL file for Montana's Z-Rated 4.3" panel
-#  Paste this over the panel's YAML in ESPHome (zrated-bedroom.yaml), with custom/logo.bmp next
-#  to it. Everything else comes from github.com/7p-net/montana.
-#  secrets.yaml needs: wifi_ssid, wifi_password, ota_pass
+#  z-rated-4-local.yaml  -  LOCAL file for Montana's Z-Rated 4.3" bedroom panel
+#  Device name zrated-bedroom-w4 (was zrated-bedroom).
+#  In ESPHome: create a new device file named zrated-bedroom-w4.yaml, paste
+#  this in, install, then delete zrated-bedroom.yaml. Keep custom/logo.bmp.
+#  Everything else comes from github.com/7p-net/montana.
+#  secrets.yaml needs: wifi_ssid, wifi_password, ota_pass,
+#                      github_user, github_token (read access to the repo)
 # =============================================================================
 substitutions:
-  device_name: zrated-bedroom
+  device_name: zrated-bedroom-w4
 
 packages:
   remote_package:
     url: https://github.com/7p-net/montana
     ref: main
+    username: !secret github_user
+    password: !secret github_token
     files:
       - z-rated-4-base.yaml
       # - z-rated-4-piezo.yaml       # only with a piezo on GPIO13 (see README)
@@ -21,6 +26,9 @@ wifi:
   password: !secret wifi_password
   fast_connect: true
   reboot_timeout: 15min
+  # First install after the rename only: reach the panel at its old name,
+  # then delete this line.
+  use_address: zrated-bedroom.local
 
 ota:
   platform: esphome
